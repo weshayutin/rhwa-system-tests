@@ -105,6 +105,7 @@ var _ = Describe("SNR Security - Namespace Boundary",
 					snrparams.SNRTestNodeName,
 					medik8sparams.OperatorNs,
 					medik8sparams.OperatorNs,
+					medik8sparams.OperatorNs,
 					namespace.Name)
 				Expect(createErr).To(HaveOccurred(),
 					"Creating a SelfNodeRemediation outside %q must be rejected",
@@ -140,20 +141,21 @@ var _ = Describe("SNR Security - Namespace Boundary",
 				labels.StabilityCandidate,
 			),
 			func() {
-				// The CR targets the fake node snrparams.SNRTestNodeName, never a
-				// real one: the trusted-namespace gate runs before the reconciler
-				// ever looks the node up, so the ignore is observable through the
-				// warning event and the CR staying untouched. A pre-fix build that
-				// honors the CR instead adds a finalizer and NodeNotFound status
-				// conditions -- a safe assertion failure, because no agent or node
-				// named snrparams.SNRTestNodeName exists to remediate.
+				// The CR is named deny-no-webhook (snrparams.SNRBypassTestNodeName)
+				// and targets a node that does not exist, never a real one: the
+				// trusted-namespace gate runs before the reconciler ever looks
+				// the node up, so the ignore is observable through the warning
+				// event and the CR staying untouched. A pre-fix build that honors
+				// the CR instead adds a finalizer and NodeNotFound status
+				// conditions -- a safe assertion failure, because no agent or
+				// node named deny-no-webhook exists to remediate.
 				By("Verifying the fake target node name does not belong to a real cluster node")
 
 				node := &corev1.Node{}
-				nodeErr := APIClient.Get(ctx, client.ObjectKey{Name: snrparams.SNRTestNodeName}, node)
+				nodeErr := APIClient.Get(ctx, client.ObjectKey{Name: snrparams.SNRBypassTestNodeName}, node)
 				Expect(k8serrors.IsNotFound(nodeErr)).To(BeTrue(),
 					"Node %q must not exist in the cluster; otherwise the controller test could reboot it",
-					snrparams.SNRTestNodeName)
+					snrparams.SNRBypassTestNodeName)
 
 				By("Creating a foreign namespace that bypasses the SNR webhook")
 
@@ -178,13 +180,13 @@ var _ = Describe("SNR Security - Namespace Boundary",
 				By("Creating a foreign-namespace SelfNodeRemediation for the fake node")
 
 				foreignCR := buildSNRCRInNamespace(
-					"SelfNodeRemediation", snrparams.SNRTestNodeName, nil, namespace.Name)
+					"SelfNodeRemediation", snrparams.SNRBypassTestNodeName, nil, namespace.Name)
 				createdTime := metav1.Now()
 				Expect(APIClient.Create(ctx, foreignCR)).To(Succeed(),
 					"Failed to create the foreign-namespace SelfNodeRemediation for node %q",
-					snrparams.SNRTestNodeName)
+					snrparams.SNRBypassTestNodeName)
 				printSNRCRYaml(ctx, "Created foreign-namespace SelfNodeRemediation",
-					snrparams.SNRTestNodeName, namespace.Name)
+					snrparams.SNRBypassTestNodeName, namespace.Name)
 
 				// DeferCleanup runs LIFO, so these are registered in reverse
 				// execution order: the log dump and the CR dump run before the
@@ -199,11 +201,11 @@ var _ = Describe("SNR Security - Namespace Boundary",
 				DeferCleanup(func() {
 					By("DeferCleanup: dumping the live foreign-namespace SelfNodeRemediation")
 					printSNRCRYaml(ctx, "Live foreign-namespace SelfNodeRemediation at teardown",
-						snrparams.SNRTestNodeName, namespace.Name)
+						snrparams.SNRBypassTestNodeName, namespace.Name)
 				})
 				DeferCleanup(func() {
 					By("DeferCleanup: dumping the SNR controller logs that mention the foreign CR")
-					printSNRControllerLogs(ctx, &createdTime, snrparams.SNRTestNodeName)
+					printSNRControllerLogs(ctx, &createdTime, snrparams.SNRBypassTestNodeName)
 				})
 				DeferCleanup(func() {
 					By("DeferCleanup: taking an snr-watch.sh cluster snapshot")
@@ -214,14 +216,14 @@ var _ = Describe("SNR Security - Namespace Boundary",
 
 				Eventually(func() error {
 					if err := verifyForeignSNRIsIgnored(
-						ctx, snrparams.SNRTestNodeName, namespace.Name); err != nil {
+						ctx, snrparams.SNRBypassTestNodeName, namespace.Name); err != nil {
 						return err
 					}
 
 					events, listErr := helpers.ListEventsForObject(ctx, EventsClient,
 						helpers.InvolvedObjectRef{
 							Kind:      "SelfNodeRemediation",
-							Name:      snrparams.SNRTestNodeName,
+							Name:      snrparams.SNRBypassTestNodeName,
 							Namespace: namespace.Name,
 							UID:       string(foreignCR.GetUID()),
 						})
@@ -232,7 +234,10 @@ var _ = Describe("SNR Security - Namespace Boundary",
 					for eventIdx := range events {
 						event := &events[eventIdx]
 						if event.Reason == snrparams.RemediationIgnoredWrongNamespaceReason &&
-							event.Type == corev1.EventTypeWarning {
+							event.Type == corev1.EventTypeWarning &&
+							strings.Contains(event.Message, "only trusted namespaces are allowed") {
+							GinkgoWriter.Printf("Gate acknowledged the foreign CR: %s\n", event.Message)
+
 							return nil
 						}
 					}
@@ -240,7 +245,7 @@ var _ = Describe("SNR Security - Namespace Boundary",
 					return fmt.Errorf(
 						"waiting for %s warning event on SelfNodeRemediation %s/%s",
 						snrparams.RemediationIgnoredWrongNamespaceReason,
-						namespace.Name, snrparams.SNRTestNodeName)
+						namespace.Name, snrparams.SNRBypassTestNodeName)
 				}, snrparams.NamespaceBoundaryEventTimeout, snrparams.DefaultPollInterval).Should(Succeed(),
 					"The SNR controller must positively acknowledge that it ignores a foreign-namespace CR")
 
@@ -248,9 +253,58 @@ var _ = Describe("SNR Security - Namespace Boundary",
 
 				Consistently(func() error {
 					return verifyForeignSNRIsIgnored(
-						ctx, snrparams.SNRTestNodeName, namespace.Name)
+						ctx, snrparams.SNRBypassTestNodeName, namespace.Name)
 				}, snrparams.NamespaceBoundaryObservationWindow, snrparams.DefaultPollInterval).Should(Succeed(),
 					"The SNR controller must never process a foreign-namespace SelfNodeRemediation")
+
+				By("Restoring the SNR webhook before verifying updates are rejected again")
+
+				Eventually(func() error {
+					return restoreSNRWebhookNamespaceSelector(ctx, webhookState)
+				}, medik8sparams.DefaultTimeout, snrparams.DefaultPollInterval).Should(Succeed(),
+					"SNR webhook namespace selector must be restored for the update test")
+
+				By("Verifying the restored webhook rejects updates to the foreign-namespace CR")
+
+				// The c2cc9a34 build validates UPDATE as well as CREATE, so once
+				// the selector is restored the foreign CR can no longer be
+				// modified through the API server. The Eventually absorbs the
+				// admission cache propagation: an update may still slip through
+				// in the first instants after the restore, so keep probing until
+				// the denial arrives.
+				expectedUpdateErr := fmt.Sprintf(
+					snrparams.SNRForeignNamespaceErrMsgFormat,
+					snrparams.SNRBypassTestNodeName,
+					medik8sparams.OperatorNs,
+					medik8sparams.OperatorNs,
+					medik8sparams.OperatorNs,
+					namespace.Name)
+				Eventually(func() error {
+					liveCR := &unstructured.Unstructured{}
+					liveCR.SetGroupVersionKind(snrGVK)
+					if err := APIClient.Get(ctx, client.ObjectKey{
+						Name:      snrparams.SNRBypassTestNodeName,
+						Namespace: namespace.Name,
+					}, liveCR); err != nil {
+						return err
+					}
+
+					liveCR.SetAnnotations(map[string]string{
+						"test.medik8s.io/namespace-boundary-update-probe": time.Now().String(),
+					})
+					updateErr := APIClient.Update(ctx, liveCR)
+					if updateErr == nil {
+						return fmt.Errorf(
+							"update of the foreign-namespace CR was admitted before the restored webhook took effect")
+					}
+
+					if !strings.Contains(updateErr.Error(), expectedUpdateErr) {
+						return fmt.Errorf("unexpected update rejection: %w", updateErr)
+					}
+
+					return nil
+				}, snrparams.NamespaceBoundaryEventTimeout, snrparams.DefaultPollInterval).Should(Succeed(),
+					"The restored SNR webhook must reject updates to a foreign-namespace SelfNodeRemediation")
 			})
 	})
 
@@ -343,6 +397,22 @@ func bypassSNRWebhookForNamespace(
 	config, index, err := findSNRValidatingWebhook(ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	// A run killed mid-spec leaves the bypass selector in place. Starting from
+	// that state would capture the bypass as the pristine original, so this
+	// run's restore would re-apply the bypass and the update-rejection step
+	// would wait for a denial that never comes. Fail fast before any mutation
+	// instead, so the leftover is surfaced rather than silently inherited.
+	if selector := config.Webhooks[index].NamespaceSelector; selector != nil {
+		for exprIdx := range selector.MatchExpressions {
+			if selector.MatchExpressions[exprIdx].Key == snrparams.WebhookBypassLabelKey {
+				return nil, fmt.Errorf(
+					"SNR webhook %q already excludes %q: leftover bypass state from a killed run; "+
+						"restore the original namespaceSelector before re-running",
+					snrparams.ValidatingWebhookName, snrparams.WebhookBypassLabelKey)
+			}
+		}
 	}
 
 	originalSelector := config.Webhooks[index].NamespaceSelector

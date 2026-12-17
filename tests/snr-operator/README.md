@@ -361,10 +361,10 @@ temporarily scoped away from one generated test namespace. Full specification:
 - **Operators**: SNR candidate build containing self-node-remediation PR #409
 - **Cluster**: Any topology for both specs; neither targets a real node
 - **Environment**: Connected or disconnected; no NHC, SSH or storage needed
-- **Destructive**: No. Both specs target the fake node `incorrect-node-name`; a pre-fix build that honors the foreign CR can only fail assertions (no finalizer/`IgnoredUntrustedNamespace` checks), not reboot anything
+- **Destructive**: No. The specs target fake nodes (`incorrect-node-name` admission, `deny-no-webhook` controller); a pre-fix build that honors the foreign CR can only fail assertions (no finalizer/`IgnoredUntrustedNamespace` checks), not reboot anything
 - **Watching it**: `tools/node-preflight.sh` before the run, then **both** watch tools while it runs — `tools/watch/medik8s-webhook-logs.sh snr` shows the admission 403 and the bypassed create -> 201, `tools/watch/snr-watch.sh --loop` shows the foreign-namespace CR in its `remediation CRs` block -- see [tools/watch](../../tools/watch/README.md)
 - **Standalone**: `ginkgo --label-filter="operator:snr && tier:resiliency" --focus="foreign-namespace SelfNodeRemediation" ./tests/snr-operator/...`
-- **Pass criteria**: A foreign-namespace create is rejected with the exact namespace-boundary message and is never persisted; a foreign-namespace CR that bypasses the webhook emits `IgnoredUntrustedNamespace` and never gains a finalizer or status conditions; cleanup removes the CR and generated namespace and restores the webhook selector
+- **Pass criteria**: A foreign-namespace create is rejected with the exact namespace-boundary message and is never persisted; a foreign-namespace CR that bypasses the webhook emits `IgnoredUntrustedNamespace` and never gains a finalizer or status conditions; cleanup removes the CR and generated namespace and restores the webhook selector; once restored, updates to the foreign CR are rejected with the same namespace-boundary message
 
 ### 20. Verify an Isolated SNR Agent Honours the Configured minPeersForRemediation ([RHWA-1972](https://redhat.atlassian.net/browse/RHWA-1972))
 

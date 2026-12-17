@@ -52,6 +52,12 @@ const (
 	// SNRTestNodeName is the fake node name used in negative tests.
 	SNRTestNodeName = "incorrect-node-name"
 
+	// SNRBypassTestNodeName is the fake node name the controller-spec CR is
+	// named after. Unlike SNRTestNodeName it marks the one CR that reaches
+	// storage with admission deliberately bypassed, so "deny-no-webhook" makes
+	// the bypass obvious in events, audit lines and dump output.
+	SNRBypassTestNodeName = "deny-no-webhook"
+
 	// SNRCTestName is the name used for test SNRC CRs.
 	SNRCTestName = "test-snrc"
 
@@ -146,10 +152,11 @@ const (
 
 	// SNRForeignNamespaceErrMsgFormat is the admission denial emitted
 	// when a SelfNodeRemediation CR is created outside the trusted namespaces.
-	// The trusted set is the operator namespace plus the
-	// openshift-workload-availability prefix.
+	// The trusted set renders as the operator namespace three times: exact,
+	// repeat, and dash-star prefix (openshift-workload-availability,
+	// openshift-workload-availability, openshift-workload-availability-*).
 	SNRForeignNamespaceErrMsgFormat = "SelfNodeRemediation %q is only allowed to be created in trusted namespaces: " +
-		"%s, %s* (got namespace %q)"
+		"%s, %s, %s-* (got namespace %q)"
 
 	// RemediationIgnoredWrongNamespaceReason is the Kubernetes event reason
 	// emitted by the trusted-namespace gate when it ignores a

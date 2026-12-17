@@ -148,10 +148,28 @@ snapshot() {
 	echo "=== remediation CRs (any namespace) ==="
 	# -A: namespace-boundary specs create SelfNodeRemediation CRs in generated
 	# namespaces outside openshift-workload-availability on purpose, so this
-	# must not be scoped to $NS.
-	crs="$(oc get selfnoderemediation,nodehealthcheck -A --no-headers 2>/dev/null)"
-	if [ -n "$crs" ]; then
-		printf '%s\n' "$crs" | awk 'NR <= 10 { print "  " $0 }'
+	# must not be scoped to $NS. Each kind is fetched on its own because a
+	# multi-resource "oc get a,b" fails entirely when one kind is not served
+	# (e.g. no NHC CRD on an SNR-only cluster), which would hide the CRs that
+	# do exist; fully-qualified names avoid short-name ambiguity. The rows are
+	# reformatted namespace-first with fixed widths so the two kinds line up
+	# and the namespace can never be dropped by default-column differences.
+	snr_crs="$(oc get selfnoderemediations.self-node-remediation.medik8s.io \
+		-A --no-headers 2>/dev/null)"
+	nhc_crs="$(oc get nodehealthchecks.remediation.medik8s.io \
+		-A --no-headers 2>/dev/null)"
+	if [ -n "$snr_crs$nhc_crs" ]; then
+		printf '%s\n' "$snr_crs" "$nhc_crs" | awk '
+			NF {
+				# "6m21s" -> "6m": ages tick, and keeping the seconds would
+				# mark every CR line as changed on every refresh.
+				sub(/m[0-9]+s$/, "m", $NF)
+				printf "  %-45s %-30s %s\n", $1, $2, $NF
+				shown++
+				if (shown >= 20) exit
+			}
+			END { if (shown == 0) print "  none" }
+		'
 	else
 		echo "  none"
 	fi

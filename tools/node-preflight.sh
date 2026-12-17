@@ -223,6 +223,20 @@ if oc get daemonset self-node-remediation-ds -n "$NS" >/dev/null 2>&1; then
     fi
 fi
 
+# A rhwa-2453 controller-spec run killed mid-flight leaves the SNR webhook's
+# bypass selector in place. The next run would capture it as the pristine
+# original, restore it at cleanup, and fail its update-rejection step waiting
+# for a denial that never comes. Fail here, before any spec runs.
+bypass_leftover="$(oc get validatingwebhookconfigurations -o json 2>/dev/null |
+    jq -r '.items[] | .webhooks[]? | select(.name == "vselfnoderemediation.kb.io")
+        | .namespaceSelector.matchExpressions[]? | select(.key == "test.medik8s.io/snr-webhook-bypass") | .key' |
+    head -1)"
+if [ -n "$bypass_leftover" ]; then
+    fail "SNR webhook namespaceSelector still excludes $bypass_leftover — leftover bypass from a killed rhwa-2453 run; restore the original selector first"
+else
+    pass "SNR webhook namespaceSelector has no leftover bypass exclusion"
+fi
+
 # --- 4. Control-plane context ----------------------------------------------
 echo
 echo "== control plane =="
