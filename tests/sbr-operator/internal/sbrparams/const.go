@@ -710,88 +710,46 @@ const (
 	// device cannot inflate it.
 	BlockHeartbeatStallQuietPeriod = 3 * DefaultHeartbeatInterval
 
-	// --- Namespace boundary (trusted namespaces, storage-based-remediation PR #235) constants ---.
-
-	// DefaultTrustedNamespacePrefix is the platform namespace prefix trusted in
-	// addition to the operator's own namespace by the boundary adopted in
-	// storage-based-remediation PR #235 (medik8s/common pkg/boundary default).
-	// A prefix P trusts the namespace P itself and every P-* namespace.
-	DefaultTrustedNamespacePrefix = "openshift-workload-availability"
+	// --- Namespace boundary (trusted namespaces, storage-based-remediation PR #240) constants ---.
 
 	// SBRForeignNamespaceErrMsgCore is the rendering-independent core of the
 	// admission denial emitted when a StorageBasedRemediation CR is created
-	// outside the trusted namespaces. The exact rendering of the trusted set
-	// changed within medik8s/common PR #41's review lifetime (the prefix used
-	// to render as "P*", now as "P, P-*"), so the specs assert only this core,
-	// the rejected namespace and the denying webhook - never the full
-	// trusted-set rendering.
+	// outside the trusted namespaces. PR #240 renders the trusted set (the
+	// operator's own deployment namespace plus the
+	// openshift-workload-availability prefix) in api/v1alpha1/boundary_webhook.go,
+	// so the spec asserts only this core, the rejected namespace and the
+	// denying webhook - never the full trusted-set rendering.
 	SBRForeignNamespaceErrMsgCore = "is only allowed to be created in trusted namespaces"
 
 	// SBRForeignNamespaceErrMsgRejectedFormat is the rendering-independent
 	// tail of the boundary denial, naming the rejected namespace.
 	SBRForeignNamespaceErrMsgRejectedFormat = "(got namespace %q)"
 
-	// IgnoredUntrustedNamespaceReason is the Kubernetes event reason emitted by
-	// the boundary Gate when the SBR controller ignores a foreign-namespace CR.
-	IgnoredUntrustedNamespaceReason = "IgnoredUntrustedNamespace"
-
 	// ValidatingWebhookName is the SBR remediation admission webhook that
-	// guards StorageBasedRemediation create and update requests. It ships with
-	// failurePolicy=Ignore: the controller-side Gate is the enforcement of
-	// record, the webhook is fast feedback only.
+	// guards StorageBasedRemediation create and update requests. In the
+	// webhook-only CVE fix (storage-based-remediation PR #240) it is the
+	// enforcement of record - there is no controller-side gate behind it -
+	// and it ships with failurePolicy=Ignore.
 	ValidatingWebhookName = "vstoragebasedremediation.kb.io"
 
-	// ConfigValidatingWebhookName is the SBR config admission webhook that
-	// guards StorageBasedRemediationConfig requests. It ships with
-	// failurePolicy=Fail.
-	ConfigValidatingWebhookName = "vstoragebasedremediationconfig.kb.io"
-
 	// DeploymentNamespaceEnvVar is set on the controller-manager only by
-	// builds that enforce the trusted-namespace boundary: the boundary
+	// builds that enforce the trusted-namespace boundary: the webhook
 	// resolves it as the only trust source and fails closed without it.
 	// Pre-boundary builds neither set it nor accept it.
 	DeploymentNamespaceEnvVar = "DEPLOYMENT_NAMESPACE"
 
-	// SBRBoundaryFakeNodeName is the fake node name used by both boundary
-	// specs. It must never match a real cluster node: on a fixed build the
-	// creates it names are ignored or rejected, and on a pre-fix build the
-	// controller can only reach a NodeNotFound error - a safe assertion
+	// SBRBoundaryFakeNodeName is the fake node name used by the fake-node
+	// boundary spec. It must never match a real cluster node: the webhook
+	// denies the create that names it, and on a build without the webhook
+	// the controller can only reach a NodeNotFound error - a safe assertion
 	// failure, because no node or agent by that name exists to remediate.
 	SBRBoundaryFakeNodeName = "sbr-boundary-fake-node"
 
-	// SBRBoundaryFakeConfigName is the name of the foreign-namespace
-	// StorageBasedRemediationConfig created by the config boundary spec. A
-	// deterministic name keeps the ClusterRoleBinding names a pre-fix build
-	// would mint predictable, so cleanup can always remove them.
-	SBRBoundaryFakeConfigName = "sbr-boundary-fake-config"
-
-	// SBRAgentName is the name of the sbr-agent ServiceAccount and DaemonSet
-	// that the config reconciler mints in a StorageBasedRemediationConfig's
-	// namespace. The DaemonSet carries the app label below.
-	SBRAgentName = "sbr-agent"
-
-	// SBRAgentDaemonSetAppLabelKey is the label key shared by every
-	// sbr-agent DaemonSet, used to discover running agents cluster-wide.
-	SBRAgentDaemonSetAppLabelKey = "app"
-
-	// SBRAgentClusterRoleBindingFormat is the name pattern of the
-	// ClusterRoleBinding that binds the agent ServiceAccount in a config's
-	// namespace to the operator's agent ClusterRole (arguments: namespace,
-	// config name).
-	SBRAgentClusterRoleBindingFormat = "sbr-agent-%s-%s"
-
-	// SBRAgentPrivilegedSCCBindingFormat is the name pattern of the
-	// ClusterRoleBinding that grants the agent ServiceAccount use of the
-	// privileged SCC (argument: namespace).
-	SBRAgentPrivilegedSCCBindingFormat = "sbr-operator-sbr-agent-privileged-scc-%s"
-
-	// NamespaceBoundaryEventTimeout bounds the wait for the controller's
-	// IgnoredUntrustedNamespace warning event on a foreign-namespace CR.
-	NamespaceBoundaryEventTimeout = 2 * time.Minute
-
-	// NamespaceBoundaryObservationWindow is how long the foreign-namespace CR
-	// must stay untouched after the controller has acknowledged ignoring it.
-	NamespaceBoundaryObservationWindow = 2 * time.Minute
+	// WorkerNodeRoleLabel is the Kubernetes node label that marks worker
+	// nodes. The real-node boundary spec prefers a Ready worker as its
+	// remediation target: if the webhook ever fails open, a worker fence is
+	// the least damaging observable failure.
+	WorkerNodeRoleLabel = "node-role.kubernetes.io/worker"
 
 	// NamespaceBoundaryRejectionCheckWindow bounds the not-persisted check
 	// after an admission denial. A webhook denial is synchronous - the CR
