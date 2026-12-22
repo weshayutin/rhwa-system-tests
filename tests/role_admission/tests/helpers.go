@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -74,8 +75,11 @@ type boundaryOperator struct {
 var sbrAgentAvailable bool
 
 // boundaryOperators returns the four remediation operators the boundary specs
-// cycle through, one at a time. The operator facts come from
-// roleadmissionparams, which duplicates the operator params packages
+// cycle through, one at a time -- three when roleadmissionparams.SkipSBR is
+// set (ROLE_ADMISSION_SKIP_SBR=true, for older RHWA versions without SBR
+// installed), in which case SBR is omitted entirely: no setup, no CRs, no
+// logs. The operator facts come from roleadmissionparams, which duplicates
+// the operator params packages
 // (farparams, snrparams, sbrparams, mdrparams) because Go's
 // internal-package rule blocks importing them from another suite -- keep them
 // in sync.
@@ -117,7 +121,7 @@ func boundaryOperators() []boundaryOperator {
 		sbr.denialLogMarker = "Ignoring StorageBasedRemediationConfig in untrusted namespace"
 	}
 
-	return []boundaryOperator{
+	operators := []boundaryOperator{
 		{
 			name:           "FAR",
 			kind:           "FenceAgentsRemediation",
@@ -164,6 +168,16 @@ func boundaryOperators() []boundaryOperator {
 			remediationTaintKeys: nil,
 		},
 	}
+
+	if roleadmissionparams.SkipSBR {
+		// ROLE_ADMISSION_SKIP_SBR=true (older RHWA versions without SBR
+		// installed): omit SBR entirely -- no setup, no CRs, no logs.
+		operators = slices.DeleteFunc(operators, func(operator boundaryOperator) bool {
+			return operator.name == "SBR"
+		})
+	}
+
+	return operators
 }
 
 // gvk returns the GroupVersionKind of the operator's remediation CR.
@@ -418,7 +432,10 @@ func waitForBoundaryDenialLog(
 
 	for _, podName := range podNames {
 		logs, logErr := APIClient.CoreV1Interface.Pods(medik8sparams.OperatorNs).GetLogs(
-			podName, &corev1.PodLogOptions{SinceTime: createdTime}).DoRaw(ctx)
+			podName, &corev1.PodLogOptions{
+				SinceTime: createdTime,
+				Container: boundaryLogContainer(ctx, podName),
+			}).DoRaw(ctx)
 		if logErr != nil {
 			continue
 		}
@@ -490,7 +507,10 @@ func printBoundaryControllerLogs(
 
 	for _, podName := range podNames {
 		logs, logErr := APIClient.CoreV1Interface.Pods(medik8sparams.OperatorNs).GetLogs(
-			podName, &corev1.PodLogOptions{SinceTime: createdTime}).DoRaw(ctx)
+			podName, &corev1.PodLogOptions{
+				SinceTime: createdTime,
+				Container: boundaryLogContainer(ctx, podName),
+			}).DoRaw(ctx)
 		if logErr != nil {
 			GinkgoWriter.Printf("%s controller logs: failed to get logs from pod %s: %v\n",
 				operator.name, podName, logErr)
@@ -518,6 +538,38 @@ func printBoundaryControllerLogs(
 // leader replica reconciles in a multi-replica Deployment (but leadership can
 // move mid-spec), and for SBR every agent pod watches the CR, so all pods are
 // returned either way.
+// boundaryLogContainer names the container whose logs carry the denial line.
+// A pod with a single container needs no name, and passing one that does not
+// exist is an error; older builds add a kube-rbac-proxy sidecar, and then the
+// API rejects a log request that does not say which container it means.
+func boundaryLogContainer(ctx context.Context, podName string) string {
+	pod := &corev1.Pod{}
+	if err := APIClient.Get(ctx, client.ObjectKey{
+		Namespace: medik8sparams.OperatorNs,
+		Name:      podName,
+	}, pod); err != nil {
+		return ""
+	}
+
+	if len(pod.Spec.Containers) < 2 {
+		return ""
+	}
+
+	for containerIdx := range pod.Spec.Containers {
+		if pod.Spec.Containers[containerIdx].Name == "manager" {
+			return "manager"
+		}
+	}
+
+	for containerIdx := range pod.Spec.Containers {
+		if pod.Spec.Containers[containerIdx].Name != "kube-rbac-proxy" {
+			return pod.Spec.Containers[containerIdx].Name
+		}
+	}
+
+	return pod.Spec.Containers[0].Name
+}
+
 func listBoundaryOperatorPods(ctx context.Context, operator boundaryOperator) ([]string, error) {
 	podList := &corev1.PodList{}
 
